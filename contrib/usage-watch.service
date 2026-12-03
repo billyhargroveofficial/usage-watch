@@ -1,0 +1,17 @@
+[Unit]
+Description=Usage Watch (Antigravity via agy -p & Codex via codex CLI, zero direct API)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/usage-watch daemon --interval 300
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=10
+Nice=10
+StandardOutput=append:%h/.local/share/usage-watch/daemon.log
+StandardError=append:%h/.local/share/usage-watch/daemon.log
+
+[Install]
+WantedBy=default.target

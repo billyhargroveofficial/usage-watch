@@ -1,0 +1,22 @@
+[package]
+name = "usage-watch"
+version = "0.1.0"
+edition = "2021"
+description = "Background quota & token burn watcher for Antigravity (via agy -p) and Codex (via codex CLI), separated by T3 Code accounts. Zero direct API calls."
+
+# STRICT POLICY: No HTTP/network client crates are allowed here.
+# All quota queries MUST go exclusively through official local CLIs (`agy -p "/usage"` and `codex app-server`).
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+walkdir = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

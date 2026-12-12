@@ -5,7 +5,7 @@ mod pricing;
 mod scanner;
 mod store;
 
-use accounts::{discover_accounts, isolated_agy_profile_has_auth, state_dir};
+use accounts::{discover_accounts, isolated_agy_profile_has_auth, state_dir, t3_oauth_token_path};
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Duration, Local, TimeZone, Utc};
 use clap::{Parser, Subcommand};
@@ -154,9 +154,15 @@ fn main() -> Result<()> {
                     .as_deref()
                     .map(isolated_agy_profile_has_auth)
                     .unwrap_or(false);
+                let has_t3_tok = t3_oauth_token_path(&a).is_some();
                 let auth_mode = match a.provider {
                     ProviderKind::Codex => "codex app-server (stdio)".to_string(),
-                    ProviderKind::Antigravity if iso => "agy -p (изолированный file-token)".to_string(),
+                    ProviderKind::Antigravity if has_t3_tok => {
+                        "agy -p (T3 file-token)".to_string()
+                    }
+                    ProviderKind::Antigravity if iso => {
+                        "agy -p (изолированный file-token)".to_string()
+                    }
                     ProviderKind::Antigravity if a.use_default_agy_auth => {
                         "agy -p (основной Keychain)".to_string()
                     }

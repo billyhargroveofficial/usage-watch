@@ -111,6 +111,19 @@ pub fn detect_last_agy_email(log_dir: &Path) -> Option<String> {
     None
 }
 
+/// Check if a T3 Code Antigravity instance has its own per-profile `antigravity-oauth-token` file.
+pub fn t3_oauth_token_path(acc: &AccountConfig) -> Option<PathBuf> {
+    if acc.provider != ProviderKind::Antigravity || !acc.from_t3 {
+        return None;
+    }
+    let p = acc.data_dir.join("antigravity-oauth-token");
+    if p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
 /// Check if an isolated AGY profile directory already has a saved file token (from `usage-watch login <id>`).
 pub fn isolated_agy_profile_has_auth(profile_dir: &Path) -> bool {
     if !profile_dir.exists() {
@@ -332,12 +345,13 @@ pub fn discover_accounts() -> Result<Vec<AccountConfig>> {
     }
     for acc in &mut accounts {
         if acc.provider == ProviderKind::Antigravity && acc.from_t3 && !acc.use_default_agy_auth {
+            let has_t3_file_token = t3_oauth_token_path(acc).is_some();
             let has_isolated = acc
                 .agy_profile_dir
                 .as_deref()
                 .map(isolated_agy_profile_has_auth)
                 .unwrap_or(false);
-            if !has_isolated {
+            if !has_t3_file_token && !has_isolated {
                 let shared_note = acc
                     .detected_email
                     .as_ref()

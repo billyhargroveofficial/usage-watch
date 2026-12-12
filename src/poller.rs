@@ -1,4 +1,6 @@
-use crate::accounts::{detect_last_agy_email, home_dir, isolated_agy_profile_has_auth};
+use crate::accounts::{
+    detect_last_agy_email, home_dir, isolated_agy_profile_has_auth, state_dir, t3_oauth_token_path,
+};
 use crate::models::{AccountConfig, ProviderKind, QuotaBucket, QuotaResult};
 use crate::scanner::latest_codex_rollout_rate_limits;
 use anyhow::{anyhow, Context, Result};
@@ -94,16 +96,43 @@ fn build_clean_agy_cmd(agy_bin: &Path) -> Command {
     cmd
 }
 
+/// Prepare a private HOME staging dir containing a copy (0600) of the T3 profile's `antigravity-oauth-token`
+/// so `agy -p "/usage"` reads that exact profile without touching macOS Keychain or T3's own `usage-home`.
+fn stage_t3_agy_home(acc_id: &str, src_token: &Path) -> Result<PathBuf> {
+    let home = state_dir().join("agy-homes").join(acc_id);
+    let cli_dir = home.join(".gemini").join("antigravity-cli");
+    std::fs::create_dir_all(&cli_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::set_permissions(&cli_dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let dst_token = cli_dir.join("antigravity-oauth-token");
+    std::fs::copy(src_token, &dst_token)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dst_token, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(home)
+}
+
 /// Poll Antigravity quota strictly via official `agy -p "/usage" --output-format json`.
 /// Zero direct API calls.
 fn poll_antigravity(acc: &AccountConfig) -> QuotaResult {
-    // Check if this account has an isolated file-token profile
-    let isolated_profile = acc
-        .agy_profile_dir
-        .as_deref()
-        .filter(|p| isolated_agy_profile_has_auth(p));
+    // Priority 1: Per-profile T3 Code `antigravity-oauth-token` file (exact per-account isolation, ignores Keychain)
+    let t3_token = t3_oauth_token_path(acc);
+    // Priority 2: Isolated file-token profile created via `usage-watch login`
+    let isolated_profile = if t3_token.is_none() {
+        acc.agy_profile_dir
+            .as_deref()
+            .filter(|p| isolated_agy_profile_has_auth(p))
+    } else {
+        None
+    };
 
-    if isolated_profile.is_none() && !acc.use_default_agy_auth {
+    if t3_token.is_none() && isolated_profile.is_none() && !acc.use_default_agy_auth {
         if !acc.from_t3 && acc.id == "antigravity_standalone" {
             return QuotaResult {
                 source: "shared_with_primary".to_string(),
@@ -132,7 +161,28 @@ fn poll_antigravity(acc: &AccountConfig) -> QuotaResult {
     // Prevent background daemon from ever popping open a browser window if auth expires
     cmd.env("BROWSER", "/usr/bin/true");
 
-    let source_name = if let Some(profile_dir) = isolated_profile {
+    let mut staged_t3_home: Option<PathBuf> = None;
+    let source_name = if let Some(ref tok_path) = t3_token {
+        match stage_t3_agy_home(&acc.id, tok_path) {
+            Ok(staged_home) => {
+                cmd.env("HOME", &staged_home);
+                cmd.env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+                cmd.env("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0");
+                staged_t3_home = Some(staged_home);
+                "agy_print_t3_token"
+            }
+            Err(e) => {
+                return QuotaResult {
+                    source: "error".to_string(),
+                    email: acc.detected_email.clone(),
+                    plan_type: None,
+                    credits_balance: None,
+                    buckets: Vec::new(),
+                    note: Some(format!("Не удалось подготовить профиль токена T3: {}", e)),
+                };
+            }
+        }
+    } else if let Some(profile_dir) = isolated_profile {
         cmd.env("ANTIGRAVITY_GEMINI_DIR", profile_dir);
         cmd.env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
         "agy_print_isolated"
@@ -244,7 +294,10 @@ fn poll_antigravity(acc: &AccountConfig) -> QuotaResult {
         };
     }
 
-    let email = if let Some(profile_dir) = isolated_profile {
+    let email = if let Some(ref staged_home) = staged_t3_home {
+        detect_last_agy_email(&staged_home.join(".gemini/antigravity-cli/log"))
+            .or_else(|| acc.detected_email.clone())
+    } else if let Some(profile_dir) = isolated_profile {
         detect_last_agy_email(&profile_dir.join("antigravity-cli/log"))
             .or_else(|| acc.detected_email.clone())
     } else {
